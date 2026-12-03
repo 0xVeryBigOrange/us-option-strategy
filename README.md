@@ -28,7 +28,7 @@ mNAV = 市值 ÷（持币数量 × 币价），持币数量来自公司公告，
 - 排名系数（只改名次，先按原始分选出前 20）：价差 ≤10% ×1.0，10%→25% 线性到 ×0.95，25%→50% 线性到 ×0.6；ADR 溢价（相对本土普通股，按汇率和换股比例折算）≤10% ×1.0，10%→50% 线性到 ×0.7，≥50% ×0.7。ADR 的估值分改用本土股价折算的远期PE/FCF 收益率，避免溢价被重复计入
 
 ## 自动更新
-GitHub Actions（`.github/workflows/update.yml`）每次运行只做一次 `scripts/session.py`：盘中数据超过 20 分钟就运行 `scripts/update.py` 刷新，收盘 10 分钟后再补一次，盘前/休市/刚刷新过就直接退出，约 1 分钟结束。触发来源：外部定时器（cron-job.org，每 30 分钟调用 workflow_dispatch，token 只存在 cron-job.org，不在仓库里）、盘中“接力”（每次跑完用运行自带的 GITHUB_TOKEN 派发下一次）、GitHub 自带 schedule（备份）。多个同时来也只刷新一次。拉取失败时保留旧数据。节假日表在 `scripts/update.py` 和 `assets/app.js` 里（`HOLIDAYS`），每年底更新一次。
+GitHub Actions（`.github/workflows/update.yml`）每次运行只做一次 `scripts/session.py`：盘中数据超过 20 分钟就运行 `scripts/update.py` 刷新；收盘 10 分钟后再补一次——股价、币价、持币/mNAV、财报日用收盘后的数据，但期权买卖价、行权价、权利金、年化和综合分沿用收盘前最后一次盘中快照（写入 `intraday_options.json`，通常是纽约时间 15:35；提前收盘日用当天收盘前最后一次）。没有可用快照时才退回拉取当时的报价。盘前/休市/刚刷新过就直接退出，约 1 分钟结束。触发来源：外部定时器（cron-job.org，每 30 分钟调用 workflow_dispatch，token 只存在 cron-job.org，不在仓库里）、盘中“接力”（每次跑完用运行自带的 GITHUB_TOKEN 派发下一次）、GitHub 自带 schedule（备份）。多个同时来也只刷新一次。拉取失败时保留旧数据。节假日表在 `scripts/update.py` 和 `assets/app.js` 里（`HOLIDAYS`），每年底更新一次。
 
 手动刷新：Actions → Update data → Run workflow。
 可在 `notes.json` 里为某只股票手写理由/风险覆盖自动生成的句子：`{"MU": {"why": "...", "risk": "..."}}`

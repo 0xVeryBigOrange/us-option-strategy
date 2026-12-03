@@ -3,7 +3,7 @@
 
 每次触发只做“该不该刷新 → 刷新一次 → 告诉工作流下一次什么时候再来”，几十秒就结束：
   - 盘中：数据超过 20 分钟就刷新；
-  - 收盘后：收盘 10 分钟后补一次收盘数据；
+  - 收盘后：收盘 10 分钟后补一次（股价/币价用收盘价，期权买卖价沿用收盘前最后一次盘中快照）；
   - 周末/假日：只有数据超过 20 小时（比如上次收盘那次被丢了）才补一次；
   - 盘前 / 不需要刷新：直接退出。
 触发来源（任何一个准时就行，多个同时来也只会刷新一次）：
@@ -47,9 +47,9 @@ def refresh(extra):
         # update.py 用退出码 2 表示“拿到的数据不足”（多半是 Yahoo 限流）；其他非 0 是脚本报错，要看日志修代码
         why = "拿到的数据不足（可能被 Yahoo 限流）" if rc == 2 else f"update.py 出错（退出码 {rc}，见上方日志）"
         print(f"::warning::本次数据更新失败：{why}，保留旧数据", flush=True)
-        sh("git", "checkout", "--", "data.json", "fundamentals.json", check=False)
+        sh("git", "checkout", "--", "data.json", "fundamentals.json", "intraday_options.json", check=False)
         return False
-    sh("git", "add", "data.json", "fundamentals.json")
+    sh("git", "add", "data.json", "fundamentals.json", "intraday_options.json")
     if subprocess.run(["git", "diff", "--cached", "--quiet"]).returncode == 0:
         print("no changes", flush=True)
         return True
@@ -84,8 +84,8 @@ def decide(now_utc, lu, force=False):
         if done and not force:
             return False, 0, "已有收盘后数据"
         if n < close_dt + dt.timedelta(minutes=10):
-            return force, (close_dt + dt.timedelta(minutes=12) - n).total_seconds() / 60, "刚收盘，等收盘报价"
-        return True, 0, "收盘后补一次"
+            return force, (close_dt + dt.timedelta(minutes=12) - n).total_seconds() / 60, "刚收盘，等官方收盘价"
+        return True, 0, "收盘后补一次（股价用收盘价，期权沿用盘中快照）"
     # 周末/假日
     return (force or age >= 20 * 60), 0, "休市"
 

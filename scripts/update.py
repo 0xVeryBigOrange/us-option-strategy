@@ -13,6 +13,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "data.json")
 FUND = os.path.join(ROOT, "fundamentals.json")
 NOTES = os.path.join(ROOT, "notes.json")
+SNAP = os.path.join(ROOT, "intraday_options.json")  # 最近一次盘中（常规交易时段）的期权快照，收盘后/周末沿用
 ET, SGT = ZoneInfo("America/New_York"), ZoneInfo("Asia/Singapore")
 
 # 候选池：大盘优质股（盈利、现金流为正为主），按需增减
@@ -106,6 +107,179 @@ def market_session(now_et):
     if t < close:
         return "open", close
     return "post", close
+
+def parse_utc(s):
+    return dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+def session_hours(day):
+    """交易日返回 (开盘, 收盘) 时刻；周末/假日返回 None。"""
+    if day.weekday() >= 5 or day.isoformat() in HOLIDAYS:
+        return None
+    close = dt.time(13, 0) if day.isoformat() in HALF_DAYS else dt.time(16, 0)
+    return dt.time(9, 30), close
+
+
+def last_regular_session(now_et):
+    """应沿用哪一天的盘中快照：若当天已开盘（含收盘后）则用当天，否则用上一个交易日。"""
+    d = now_et.date()
+    hours = session_hours(d)
+    if hours and now_et.time() >= hours[0]:
+        return d, hours[1]
+    for i in range(1, 15):
+        d2 = d - dt.timedelta(days=i)
+        hours = session_hours(d2)
+        if hours:
+            return d2, hours[1]
+    return None, None
+
+
+def snapshot_time(blob):
+    """快照里期权报价的时间。优先 opt_asof_utc；旧数据若写于盘中，则用 updated_utc。"""
+    if not blob:
+        return None
+    u = blob.get("opt_asof_utc")
+    if u:
+        return parse_utc(u)
+    if blob.get("session") == "盘中" and blob.get("updated_utc"):
+        return parse_utc(blob["updated_utc"])
+    return None
+
+
+def is_valid_intraday_snapshot(blob, now_et):
+    """快照必须落在最近一次常规交易时段内（开盘 ≤ t < 收盘），避免用到收盘后的宽报价。"""
+    t = snapshot_time(blob)
+    if not t or not blob.get("items"):
+        return False
+    day, close = last_regular_session(now_et)
+    if not day:
+        return False
+    t_et = t.astimezone(ET)
+    open_dt = dt.datetime.combine(day, dt.time(9, 30), ET)
+    close_dt = dt.datetime.combine(day, close, ET)
+    return open_dt <= t_et < close_dt
+
+
+def load_intraday_snapshot(old, now_et):
+    """先看当前 data.json，再看单独保存的盘中快照文件。"""
+    cands = [old]
+    if os.path.exists(SNAP):
+        try:
+            cands.append(json.load(open(SNAP)))
+        except Exception as e:  # noqa: BLE001
+            print("WARN: cannot read", SNAP, e)
+    for b in cands:
+        if is_valid_intraday_snapshot(b, now_et):
+            return b
+    return None
+
+
+def save_intraday_snapshot(out):
+    blob = dict(opt_asof_utc=out["opt_asof_utc"], opt_asof_et=out["opt_asof_et"],
+                opt_source="intraday", session="盘中", updated_utc=out["updated_utc"],
+                passed=out.get("passed"), pool_size=out.get("pool_size"),
+                items=out["items"], crypto_items=(out.get("crypto") or {}).get("items") or [])
+    tmp = SNAP + ".tmp"
+    json.dump(blob, open(tmp, "w"), ensure_ascii=False, indent=1, default=str)
+    os.replace(tmp, SNAP)
+
+
+def _px_fields(t, px):
+    if t not in px:
+        return {}
+    s = px[t].dropna()
+    if s.empty:
+        return {}
+    S = float(s.iloc[-1])
+    last = s.iloc[-252:] if len(s) >= 60 else s
+    return dict(px=num(S), w1=chg(s, 5), m1=chg(s, 21),
+                dd=num((S / float(last.max()) - 1) * 100, 1) if len(last) else None)
+
+
+def patch_snapshot_row(r, px, fund, coins, hold, today):
+    """更新股价、基本面、币价、mNAV、财报日；期权合约/权利金/年化/综合分保持盘中快照不变。"""
+    r = dict(r)
+    t = r["t"]
+    r.update(_px_fields(t, px))
+    S = r.get("px")
+    f = (fund or {}).get(t) or {}
+    if f.get("name"):
+        r["n"] = f["name"]
+    if f.get("sector"):
+        r["sec"] = f["sector"]
+    if f.get("tpe") is not None:
+        r["tpe"] = num(f.get("tpe"), 1)
+    if f.get("roe") is not None:
+        r["roe"] = num(f["roe"] * 100, 0)
+    if f.get("om") is not None:
+        r["om"] = num(f["om"] * 100, 0)
+    if f.get("rg") is not None:
+        r["rg"] = num(f["rg"] * 100, 0)
+    mcap = f.get("mcap")
+    if f.get("fcf") and mcap:
+        r["fcfy"] = num(f["fcf"] / mcap * 100, 1)
+    nc = ((f.get("cash") or 0) - (f.get("debt") or 0)) if f.get("cash") is not None else None
+    if nc is not None:
+        r["nc"] = num(nc / 1e8, 0)
+    if f.get("tgt"):
+        r["tgt"] = num(f["tgt"])
+        if S:
+            r["upside"] = num((r["tgt"] / S - 1) * 100, 1)
+    rec = f.get("rec")
+    if rec is not None:
+        r["rec"] = rec
+    # 财报日（与 base_row 相同的双来源规则），ein 对照快照里的到期日
+    srcs = []
+    if f.get("earn"):
+        ed = dt.datetime.fromtimestamp(int(f["earn"]), dt.timezone.utc).astimezone(ET).date()
+        if ed >= today:
+            srcs.append((ed.isoformat(), bool(f.get("earn_est"))))
+    nq = f.get("nq_earn")
+    if nq and nq["date"] >= today.isoformat():
+        srcs.append((nq["date"], nq["est"]))
+    if srcs:
+        srcs.sort()
+        r["earn"], r["earn_est"] = srcs[0]
+        r["earn_alt"] = srcs[-1][0] if len({x[0] for x in srcs}) > 1 else None
+        if len({x[0] for x in srcs}) > 1:
+            r["earn_est"] = True
+        r["ein"] = bool(r.get("earn") and r.get("exp") and r["earn"] <= r["exp"])
+    # 币价 / mNAV
+    if r.get("coin") and coins.get(r["coin"]):
+        c = coins[r["coin"]]
+        r.update(coin_px=c["px"], coin_d7=c["d7"], coin_d30=c["d30"], coin_dd=c["dd"])
+    h = (hold or {}).get(t)
+    if h and mcap:
+        key = h["coin"] + "-USD"
+        if key in px:
+            cs = px[key].dropna()
+            if not cs.empty:
+                s = px[t].dropna() if t in px else None
+                sd = s.index[-1] if s is not None and len(s) else None
+                if sd is not None and (cs.index <= sd).any():
+                    cpx = float(cs[cs.index <= sd].iloc[-1])
+                else:
+                    cpx = float(cs.iloc[-1])
+                r["mnav"] = num(mcap / (h["amount"] * cpx), 2)
+        r["hold_amt"], r["hold_asof"], r["hold_src"] = h["amount"], h["asof"], h["src"]
+        r["hold_age"] = (today - dt.date.fromisoformat(h["asof"])).days
+    # ADR 溢价随股价更新（展示用）；乘数和综合分仍用快照，避免收盘后重排
+    if t in ADR and t in px and r.get("px"):
+        a = ADR[t]
+        try:
+            loc, fx = px[a["local"]].dropna(), px[a["fx"]].dropna()
+            parity = float(loc.iloc[-1]) * a["ratio"] / float(fx.iloc[-1])
+            r["adr_prem"] = num((float(r["px"]) / parity - 1) * 100, 1)
+            r["adr_local"] = a["local_name"]
+            if r.get("fpe"):
+                r["fpe_local"] = num(r["fpe"] / (1 + r["adr_prem"] / 100), 1)
+            if r.get("fcfy") is not None:
+                r["fcfy_local"] = num(r["fcfy"] * (1 + r["adr_prem"] / 100), 1)
+        except Exception as e:  # noqa: BLE001
+            print("adr ERR", t, e)
+    return r
+
+
 R = 0.04            # 无风险利率（Black-Scholes 用）
 TARGET_DELTA = -0.25
 N = NormalDist()
@@ -631,35 +805,64 @@ def main():
                         dd=num((s.iloc[-1] / s.iloc[-365:].max() - 1) * 100, 1),
                         asof=str(s.index[-1].date()))
 
-    old_upd = (old or {}).get("updated_utc")
-    old_v = {x["t"]: x for x in (old or {}).get("items", [])}
-    old_c = {x["t"]: x for x in ((old or {}).get("crypto") or {}).get("items", [])}
-    items, passed, fresh = build_value(px, fund, today, notes, old_v, old_upd)
-    if items and fresh == 0:
-        # 一个新报价都没拿到（全部沿用旧报价）→ 多半是 Yahoo 期权接口限流；不写文件，免得“更新时间”前移而数据没变
-        print("FAIL: no fresh option quotes (all carried); keep old data.json"); sys.exit(2)
-    old_n = len(old["items"]) if old else 0
-    need = max(10, int(min(old_n, TOP_N) * 0.6))
-    if len(items) < need:
-        print(f"FAIL: only {len(items)} rows (< {need}); keep old data.json"); sys.exit(2)
+    et_now = now.astimezone(ET)
+    sess, _ = market_session(et_now)
+    snap = None if sess == "open" else load_intraday_snapshot(old, et_now)
+    hold = json.load(open(HOLDINGS)) if os.path.exists(HOLDINGS) else {}
 
-    crypto = build_crypto(px, fund, today, notes, coins, old_c, old_upd)
-    if len(crypto) < 4:
-        print(f"WARN: crypto only {len(crypto)} rows; keep old crypto section")
-        old_c = (old or {}).get("crypto")
-        if old_c:
-            crypto_out = old_c
-        else:
-            crypto_out = dict(items=crypto, coins=coins, avg_ann=None, avg_ann_top5=None)
-    else:
+    if snap:
+        # 收盘后/周末/假日：期权买卖价、行权价、年化、综合分全部沿用最近一次盘中快照，避免做市商收盘后把价差拉得很宽
+        asof_t = snapshot_time(snap)
+        opt_asof_utc = snap.get("opt_asof_utc") or asof_t.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        opt_asof_et = snap.get("opt_asof_et") or asof_t.astimezone(ET).strftime("%H:%M")
+        opt_source = "reused"
+        items = [patch_snapshot_row(x, px, fund, coins, hold, today) for x in snap["items"]]
+        crypto = [patch_snapshot_row(x, px, fund, coins, hold, today)
+                  for x in (snap.get("crypto_items") or (snap.get("crypto") or {}).get("items") or [])]
+        passed = snap.get("passed") or (old or {}).get("passed") or len(items)
+        print(f"reuse intraday option snapshot {opt_asof_et} ET ({opt_asof_utc}); "
+              f"{len(items)} value + {len(crypto)} crypto (quotes unchanged, prices/mNAV/earnings updated)")
         crypto_out = dict(items=crypto, coins=coins, pool_size=len(CRYPTO),
-                          avg_ann=num(np.mean([x["ann"] for x in crypto]), 1),
-                          avg_ann_top5=num(np.mean(sorted([x["ann"] for x in crypto], reverse=True)[:5]), 1))
+                          avg_ann=num(np.mean([x["ann"] for x in crypto]), 1) if crypto else None,
+                          avg_ann_top5=num(np.mean(sorted([x["ann"] for x in crypto], reverse=True)[:5]), 1) if crypto else None)
+    else:
+        old_upd = (old or {}).get("updated_utc")
+        old_v = {x["t"]: x for x in (old or {}).get("items", [])}
+        old_c = {x["t"]: x for x in ((old or {}).get("crypto") or {}).get("items", [])}
+        items, passed, fresh = build_value(px, fund, today, notes, old_v, old_upd)
+        if items and fresh == 0:
+            # 一个新报价都没拿到（全部沿用旧报价）→ 多半是 Yahoo 期权接口限流；不写文件，免得“更新时间”前移而数据没变
+            print("FAIL: no fresh option quotes (all carried); keep old data.json"); sys.exit(2)
+        old_n = len(old["items"]) if old else 0
+        need = max(10, int(min(old_n, TOP_N) * 0.6))
+        if len(items) < need:
+            print(f"FAIL: only {len(items)} rows (< {need}); keep old data.json"); sys.exit(2)
+
+        crypto = build_crypto(px, fund, today, notes, coins, old_c, old_upd)
+        if len(crypto) < 4:
+            print(f"WARN: crypto only {len(crypto)} rows; keep old crypto section")
+            old_csec = (old or {}).get("crypto")
+            if old_csec:
+                crypto_out = old_csec
+            else:
+                crypto_out = dict(items=crypto, coins=coins, avg_ann=None, avg_ann_top5=None)
+        else:
+            crypto_out = dict(items=crypto, coins=coins, pool_size=len(CRYPTO),
+                              avg_ann=num(np.mean([x["ann"] for x in crypto]), 1),
+                              avg_ann_top5=num(np.mean(sorted([x["ann"] for x in crypto], reverse=True)[:5]), 1))
+        if sess == "open":
+            opt_asof_utc = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+            opt_asof_et = et_now.strftime("%H:%M")
+            opt_source = "intraday"
+        else:
+            # 没有可用的盘中快照，只能用此刻拉到的报价（可能偏宽）
+            opt_asof_utc = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+            opt_asof_et = et_now.strftime("%H:%M")
+            opt_source = "live"
+            print("WARN: no valid intraday option snapshot; using live quotes (may be wide after close)")
 
     mk = {k: dict(px=num(px[k].dropna().iloc[-1]), w1=chg(px[k], 5), m1=chg(px[k], 21),
                   dd=num((px[k].dropna().iloc[-1] / px[k].dropna().iloc[-252:].max() - 1) * 100, 1)) for k in idx}
-    et_now = now.astimezone(ET)
-    sess, _ = market_session(et_now)
     session = "盘中" if sess == "open" else "非交易时段"
     ctx = (f"标普500 近5日 {mk['SPY']['w1']:+.1f}%（距一年高点 {mk['SPY']['dd']:.1f}%），"
            f"纳指100 近5日 {mk['QQQ']['w1']:+.1f}%，半导体 SMH 近一月 {mk['SMH']['m1']:+.1f}%（距高点 {mk['SMH']['dd']:.1f}%），"
@@ -677,11 +880,17 @@ def main():
             if abs(g) >= 1:
                 gaps.append(f"{COIN_NAME[c]} {g:+.1f}%")
     if gaps:
-        cctx += f"美股上次收盘（{asof.month}/{asof.day}）以来 " + "、".join(gaps) + "，期权报价是收盘时的，开盘后会变化。"
+        if opt_source == "reused":
+            cctx += (f"美股上次收盘（{asof.month}/{asof.day}）以来 " + "、".join(gaps)
+                     + f"，期权报价沿用收盘前盘中快照（纽约时间 {opt_asof_et}），开盘后会更新。")
+        else:
+            cctx += f"美股上次收盘（{asof.month}/{asof.day}）以来 " + "、".join(gaps) + "，期权报价是收盘时的，开盘后会变化。"
     crypto_out["context"] = cctx
     out = dict(updated_utc=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
                updated_sgt=now.astimezone(SGT).strftime("%Y-%m-%d %H:%M"),
-               price_asof=str(asof), session=session, market=mk, context=ctx,
+               price_asof=str(asof), session=session,
+               opt_asof_utc=opt_asof_utc, opt_asof_et=opt_asof_et, opt_source=opt_source,
+               market=mk, context=ctx,
                pool_size=len(POOL), passed=passed,
                avg_ann=num(np.mean([x["ann"] for x in items]), 1),
                avg_ann_top5=num(np.mean([x["ann"] for x in items[:5]]), 1),
@@ -689,8 +898,10 @@ def main():
     tmp = DATA + ".tmp"
     json.dump(out, open(tmp, "w"), ensure_ascii=False, indent=1, default=str)
     os.replace(tmp, DATA)
+    if opt_source == "intraday":
+        save_intraday_snapshot(out)
     print(f"wrote {len(items)} value + {len(crypto)} crypto; top5:", [(x['t'], x['ann']) for x in items[:5]],
-          "crypto:", [(x['t'], x['ann']) for x in crypto])
+          "crypto:", [(x['t'], x['ann']) for x in crypto], f"opt={opt_source} {opt_asof_et} ET")
 
 
 if __name__ == "__main__":

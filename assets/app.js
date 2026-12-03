@@ -71,6 +71,16 @@ function lastCloseMs(now=new Date()){
   }
   return null;
 }
+
+function optQuoteLabel(){
+  if(DATA.session==='盘中'&&DATA.opt_source!=='reused')return '盘中实时（约延迟 15 分钟）';
+  const u=DATA.opt_asof_utc, t=DATA.opt_asof_et;
+  if(u&&t){
+    const o=etParts(new Date(u)), day=`${o.year}-${o.month}-${o.day}`;
+    return `收盘前最后一次盘中快照（纽约时间 ${md(day)} ${t}）`;
+  }
+  return DATA.price_asof?'美东 '+md(DATA.price_asof)+' 收盘价':'暂无';
+}
 function renderStatus(){
   if(!DATA)return;
   const st=marketState(), upd=new Date(DATA.updated_utc).getTime(), age=(Date.now()-upd)/60000;
@@ -80,7 +90,7 @@ function renderStatus(){
   const dot = st.open?'bg-emerald-400 animate-pulse':'bg-zinc-500';
   $('#status').innerHTML=`<span class="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-2.5 py-1 text-zinc-200"><span class="w-1.5 h-1.5 rounded-full ${dot}"></span>${st.txt}</span>
     <span>数据更新 <b class="text-zinc-200 num">${fmtTZ(DATA.updated_utc,'Asia/Singapore')}</b> 新加坡 · <span class="num">${fmtTZ(DATA.updated_utc,'America/New_York')}</span> 美东 · ${ago(DATA.updated_utc)}</span>
-    <span>期权报价：${DATA.session==='盘中'?'盘中实时（约延迟 15 分钟）':'美东 '+md(DATA.price_asof)+' 收盘价'}</span>
+    <span>期权报价：${optQuoteLabel()}</span>
     ${stale?'<span class="rounded-full bg-amber-400/10 text-amber-300 border border-amber-400/20 px-2 py-0.5">⚠️ 数据没有按时更新，可能延迟</span>':''}
     <span class="text-zinc-600">盘中约每 30 分钟自动更新，页面每 10 分钟自动刷新</span>`;
 }

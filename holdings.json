@@ -1,4 +1,4 @@
 {
- "MSTR": {"coin": "BTC", "amount": 852500, "asof": "2026-11-29", "src": "https://www.sec.gov/Archives/edgar/data/1050446/000119312526480940/mstr-20261130.htm", "note": "Strategy 8-K（2026-11-30，11/23–11/29 买入 1,195 BTC）"},
- "BMNR": {"coin": "ETH", "amount": 6093204, "asof": "2026-11-29", "src": "https://www.sec.gov/Archives/edgar/data/1829311/000149315226054588/ex99-1.htm", "note": "Bitmine 新闻稿 / SEC 8-K Ex99.1（2026-11-30，当周买入 7,640 ETH）"}
+ "MSTR": {"coin": "BTC", "amount": 853000, "asof": "2026-12-06", "src": "https://www.sec.gov/Archives/edgar/data/1050446/000119312526488929/mstr-20261207.htm", "note": "Strategy 8-K（2026-12-07，11/30–12/06 买入 500 BTC）"},
+ "BMNR": {"coin": "ETH", "amount": 6101827, "asof": "2026-12-06", "src": "https://www.sec.gov/Archives/edgar/data/1829311/000149315226055522/ex99-1.htm", "note": "Bitmine 新闻稿 / SEC 8-K Ex99.1（2026-12-07，较上周 +8,623 ETH）"}
 }

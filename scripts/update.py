@@ -244,6 +244,12 @@ def patch_snapshot_row(r, px, fund, coins, hold, today):
         if len({x[0] for x in srcs}) > 1:
             r["earn_est"] = True
         r["ein"] = bool(r.get("earn") and r.get("exp") and r["earn"] <= r["exp"])
+    elif r.get("earn") and r["earn"] < today.isoformat():
+        # 两个来源都还没给出下一次财报日：清掉已过去的旧日期，避免“到期前发财报”过期提示
+        if r.get("ein") and r.get("risk"):
+            r["risk"] = "；".join(x for x in r["risk"].split("；") if x != earn_txt(r)) or (
+                f"若跌破接货价 ${r['cost']:,.2f} 将出现浮亏" if r.get("cost") else r["risk"])
+        r["earn"], r["earn_est"], r["earn_alt"], r["ein"] = None, False, None, False
     # 币价 / mNAV
     if r.get("coin") and coins.get(r["coin"]):
         c = coins[r["coin"]]

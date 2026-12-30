@@ -22,3 +22,10 @@ body{font-feature-settings:"tnum" 1,"cv11" 1;-webkit-font-smoothing:antialiased}
   @keyframes sk{0%{background-position:200% 0}100%{background-position:-200% 0}}
   details>summary{list-style:none}details>summary::-webkit-details-marker{display:none}
   details[open] .chev{transform:rotate(180deg)}
+
+  /* 超窄手机屏幕：顶部品牌和 X 链接放不下时换行，避免重叠或横向溢出 */
+  @media(max-width:375px){
+    header{flex-wrap:wrap;gap:10px 8px}
+    header>*{flex-shrink:0}
+    header>div>*{flex-shrink:0}
+  }

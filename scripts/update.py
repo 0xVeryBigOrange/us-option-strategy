@@ -5,6 +5,7 @@
 失败容错：如果本次成功的标的太少（被限流等），不覆盖旧的 data.json，脚本以非零码退出。
 """
 import json, math, os, sys, time, datetime as dt
+from decimal import Decimal, ROUND_HALF_UP
 from statistics import NormalDist
 from zoneinfo import ZoneInfo
 import numpy as np, pandas as pd, yfinance as yf
@@ -184,6 +185,11 @@ def save_intraday_snapshot(out):
     os.replace(tmp, SNAP)
 
 
+def fmt_cost(v):
+    """接货价展示与前端一致：半分向上进位。"""
+    return f"{Decimal(str(v)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP):,.2f}"
+
+
 def _px_fields(t, px):
     if t not in px:
         return {}
@@ -248,8 +254,13 @@ def patch_snapshot_row(r, px, fund, coins, hold, today):
         # 两个来源都还没给出下一次财报日：清掉已过去的旧日期，避免“到期前发财报”过期提示
         if r.get("ein") and r.get("risk"):
             r["risk"] = "；".join(x for x in r["risk"].split("；") if x != earn_txt(r)) or (
-                f"若跌破接货价 ${r['cost']:,.2f} 将出现浮亏" if r.get("cost") else r["risk"])
+                f"若跌破接货价 ${fmt_cost(r['cost'])} 将出现浮亏" if r.get("cost") else r["risk"])
         r["earn"], r["earn_est"], r["earn_alt"], r["ein"] = None, False, None, False
+    # 旧盘中快照里的风险文字也统一舍入
+    if r.get("cost") and r.get("risk"):
+        old_risk = "若跌破接货价 $%s 将出现浮亏" % format(r["cost"], ",.2f")
+        new_risk = "若跌破接货价 $%s 将出现浮亏" % fmt_cost(r["cost"])
+        r["risk"] = r["risk"].replace(old_risk, new_risk)
     # 币价 / mNAV
     if r.get("coin") and coins.get(r["coin"]):
         c = coins[r["coin"]]
@@ -496,7 +507,7 @@ def risks(r):
     if r["cash"] >= 50000:
         out.append(f"一张需备 ${r['cash']:,} 现金，资金门槛高")
     if not out:
-        out.append(f"若跌破接货价 ${r['cost']:,.2f} 将出现浮亏")
+        out.append(f"若跌破接货价 ${fmt_cost(r['cost'])} 将出现浮亏")
     return "；".join(out[:2])
 
 
